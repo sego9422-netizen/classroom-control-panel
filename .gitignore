@@ -1,0 +1,22 @@
+# Build output
+**/bin/
+**/obj/
+**/__pycache__/
+*.pyc
+.vs/
+*.user
+*.suo
+
+# Runtime/test data
+data/
+_work/
+_test_runs/
+_test_tmp/
+
+# Superseded prototype artifacts
+classroom_server/
+pyproject.toml
+scripts/
+docs/
+
+# Keep published application in dist/ tracked for easy download.

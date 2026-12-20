@@ -1,0 +1,15 @@
+<Solution Description="Classroom Core + Manager на C# (.NET 9)">
+  <Folder Name="/src/">
+    <Project Path="src/ClassroomControlPanel/ClassroomControlPanel.csproj" DefaultStartup="true" />
+    <Project Path="src/ClassroomServer/ClassroomServer.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ClassroomServer.Tests/ClassroomServer.Tests.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path="README.md" />
+    <File Path="command.json" />
+    <File Path="config.example.json" />
+    <File Path="config.local.json" />
+  </Folder>
+</Solution>

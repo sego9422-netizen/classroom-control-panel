@@ -1,0 +1,18 @@
+{
+  "host": "127.0.0.1",
+  "port": 7443,
+  "db_path": "data/local/manager.sqlite3",
+  "allow_plaintext_localhost": true,
+  "heartbeat_interval": 10,
+  "heartbeat_timeout": 30,
+  "file_threshold_bytes": 10485760,
+  "max_connections": 512,
+  "max_frame_bytes": 65536,
+  "vps_storage_dir": "data/local/vps",
+  "vps_quota_bytes": 1073741824,
+  "technical_log_dir": "data/local/logs",
+  "backup_dir": "data/local/backups",
+  "backup_keep": 7,
+  "backup_interval_hours": 24,
+  "staff_session_ttl": 28800
+}
