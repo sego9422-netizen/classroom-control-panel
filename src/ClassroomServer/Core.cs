@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 
 namespace ClassroomServer;
 
-public sealed class StaffSession { public string Token="",UserId="",Username="",Role=""; public HashSet<string> Rooms=new(); public DateTimeOffset Expires; public string? Conn; }
+public sealed class StaffSession { public string Token="",UserId="",Username="",DisplayName="",Role="",Ip=""; public HashSet<string> Rooms=new(); public DateTimeOffset Expires; public string? Conn; }
 public sealed class AgentConn { public string ConnId="",PcId=""; public DateTimeOffset LastSeen; public bool Unresponsive; }
 public sealed class Lease { public string Room="",HolderId="",HolderName="",Conn=""; public DateTimeOffset Acquired,Expires; }
 public sealed class Subscription { public string Conn="",Token=""; public HashSet<string>? Types; }
@@ -63,7 +63,7 @@ public sealed class Core
     private object? Dispatch(string op,JsonObject m,string cid,string ip) => op switch
     {
         "system.info"=>Util.Node(new{name="classroom-core",protocol_version=ProtocolVersion,heartbeat_interval=Config.HeartbeatInterval,heartbeat_timeout=Config.HeartbeatTimeout}),
-        "staff.login"=>StaffLogin(m,cid),
+        "staff.login"=>StaffLogin(m,cid,ip),
         "staff.logout"=>StaffLogout(m,cid),
         "registration_key.create"=>RegKey(m),
         "register.workstation"=>Register(m,ip),
@@ -151,13 +151,22 @@ public sealed class Core
     }
     private void Event(string type,object payload,string? source=null,string? room=null,bool persist=true){if(persist)Manager.AddEvent(type,Util.Serialize(payload),source,room);Notify(type,payload,source,room);}
 
-    private object StaffLogin(JsonObject m,string cid)
+    private object StaffLogin(JsonObject m,string cid,string ip)
     {
-        var u=Manager.AuthenticateUser(Util.Str(m,"username")??"",Util.Str(m,"password")??"");var token=Util.Token();var s=new StaffSession{Token=token,UserId=(string)u["id"]!,Username=(string)u["username"]!,Role=(string)u["role"]!,Rooms=((List<object?>)u["classroom_ids"]!).Select(x=>(string)x!).ToHashSet(),Expires=DateTimeOffset.UtcNow.AddSeconds(Config.StaffSessionTtl),Conn=cid};Sessions[token]=s;Manager.AppendAudit("staff.login","Auth","success",(string)u["id"]!,s.Role);return new{access_token=token,expires_at=Util.Iso(s.Expires),user=u,permissions=Manager.PermissionsFor(s.Role)};
+        var username=Util.Str(m,"username")??"";Dictionary<string,object?> u;
+        try{u=Manager.AuthenticateUser(username,Util.Str(m,"password")??"");}
+        catch(AppException ex){Manager.AppendAudit("staff.login.failed","Auth","failed",details:new{username,ip},error:ex.Message);throw;}
+        var token=Util.Token();var s=new StaffSession{Token=token,UserId=(string)u["id"]!,Username=(string)u["username"]!,DisplayName=(string)u["display_name"]!,Role=(string)u["role"]!,Ip=ip,Rooms=((List<object?>)u["classroom_ids"]!).Select(x=>(string)x!).ToHashSet(),Expires=DateTimeOffset.UtcNow.AddSeconds(Config.StaffSessionTtl),Conn=cid};
+        Sessions[token]=s;Manager.AppendAudit("staff.login","Auth","success",s.UserId,s.Role,"session",s.UserId,new{username=s.Username,display_name=s.DisplayName,role=s.Role,ip});
+        Event("staff.login",new{user_id=s.UserId,username=s.Username,display_name=s.DisplayName,role=s.Role,ip},s.UserId);
+        return new{access_token=token,expires_at=Util.Iso(s.Expires),user=u,permissions=Manager.PermissionsFor(s.Role)};
     }
     private object StaffLogout(JsonObject m,string cid)
     {
-        var s=Staff(Util.Str(m,"access_token"));Sessions.Remove(s.Token);foreach(var (id,l) in Leases.Where(x=>x.Value.HolderId==s.UserId).ToList()){Leases.Remove(id);Event("lease.released",new{classroom_id=id,reason="logout"},s.UserId,id);}Manager.AppendAudit("staff.logout","Auth","success",s.UserId,s.Role);return new{logged_out=true};
+        var s=Staff(Util.Str(m,"access_token"));Sessions.Remove(s.Token);foreach(var (id,l) in Leases.Where(x=>x.Value.HolderId==s.UserId).ToList()){Leases.Remove(id);Event("lease.released",new{classroom_id=id,reason="logout"},s.UserId,id);}
+        Manager.AppendAudit("staff.logout","Auth","success",s.UserId,s.Role,"session",s.UserId,new{username=s.Username,display_name=s.DisplayName,role=s.Role,ip=s.Ip});
+        Event("staff.logout",new{user_id=s.UserId,username=s.Username,display_name=s.DisplayName,role=s.Role,ip=s.Ip},s.UserId);
+        return new{logged_out=true};
     }
     private object RegKey(JsonObject m)
     {
@@ -169,7 +178,11 @@ public sealed class Core
     }
     private object WsLogin(JsonObject m,string cid,string ip)
     {
-        var id=Util.Str(m,"workstation_id")??"";var pc=Manager.AuthenticateWorkstation(id,Util.Str(m,"access_token")??"");if(Connections.TryGetValue(id,out var old)&&old.ConnId!=cid){Push(old.ConnId,"session.replaced",new{reason="duplicate_session"});}Connections[id]=new AgentConn{ConnId=cid,PcId=id,LastSeen=DateTimeOffset.UtcNow};Manager.UpdatePresence(id,"online",Util.Str(m,"client_version"),m["modules"]?.ToJsonString(),ip,true);var policies=Manager.EffectivePolicies(id);var delivered=DeliverPending(id);Event("workstation.connected",new{workstation_id=id},id,pc["classroom_id"] as string);return new{workstation=Manager.GetWorkstation(id),policies,commands=delivered,heartbeat_interval=Config.HeartbeatInterval,heartbeat_timeout=Config.HeartbeatTimeout};
+        var id=Util.Str(m,"workstation_id")??"";var pc=Manager.AuthenticateWorkstation(id,Util.Str(m,"access_token")??"");if(Connections.TryGetValue(id,out var old)&&old.ConnId!=cid){Push(old.ConnId,"session.replaced",new{reason="duplicate_session"});}Connections[id]=new AgentConn{ConnId=cid,PcId=id,LastSeen=DateTimeOffset.UtcNow};
+        var version=Util.Str(m,"client_version");Manager.UpdatePresence(id,"online",version,m["modules"]?.ToJsonString(),ip,true);var policies=Manager.EffectivePolicies(id);var delivered=DeliverPending(id);
+        Manager.AppendAudit("workstation.login","Auth","success",id,"agent","workstation",id,new{name=pc["name"],display_name=pc["display_name"],classroom_id=pc["classroom_id"],ip,client_version=version});
+        Event("workstation.connected",new{workstation_id=id,name=pc["name"],display_name=pc["display_name"],ip,classroom_id=pc["classroom_id"]},id,pc["classroom_id"] as string);
+        return new{workstation=Manager.GetWorkstation(id),policies,commands=delivered,heartbeat_interval=Config.HeartbeatInterval,heartbeat_timeout=Config.HeartbeatTimeout};
     }
     private object Heartbeat(JsonObject m,string cid)
     {
@@ -322,8 +335,9 @@ public sealed class Core
     {
         lock(_sync)
         {
-            Subscriptions.Remove(cid);foreach(var s in Sessions.Values.Where(s=>s.Conn==cid).ToList())Sessions.Remove(s.Token);foreach(var (rid,l) in Leases.Where(x=>x.Value.Conn==cid).ToList()){Leases.Remove(rid);Event("lease.released",new{classroom_id=rid,reason="connection_lost"},l.HolderId,rid);}
-            foreach(var (pc,c) in Connections.Where(x=>x.Value.ConnId==cid).ToList()){Connections.Remove(pc);try{var p=Manager.GetWorkstation(pc);Manager.UpdatePresence(pc,"offline",seen:true);Event("workstation.disconnected",new{workstation_id=pc},pc,p["classroom_id"] as string);}catch{}}
+            Subscriptions.Remove(cid);foreach(var s in Sessions.Values.Where(s=>s.Conn==cid).ToList()){Sessions.Remove(s.Token);Manager.AppendAudit("staff.disconnected","Auth","warning",s.UserId,s.Role,"session",s.UserId,new{username=s.Username,display_name=s.DisplayName,role=s.Role,ip=s.Ip,reason="connection_lost"});}
+            foreach(var (rid,l) in Leases.Where(x=>x.Value.Conn==cid).ToList()){Leases.Remove(rid);Event("lease.released",new{classroom_id=rid,reason="connection_lost"},l.HolderId,rid);}
+            foreach(var (pc,c) in Connections.Where(x=>x.Value.ConnId==cid).ToList()){Connections.Remove(pc);try{var p=Manager.GetWorkstation(pc);Manager.UpdatePresence(pc,"offline",seen:true);Manager.AppendAudit("workstation.disconnected","Auth","success",pc,"agent","workstation",pc,new{name=p["name"],display_name=p["display_name"],classroom_id=p["classroom_id"],ip=p["ip_address"]});Event("workstation.disconnected",new{workstation_id=pc,name=p["name"],display_name=p["display_name"],ip=p["ip_address"],classroom_id=p["classroom_id"]},pc,p["classroom_id"] as string);}catch{}}
         }
     }
     public void Sweep(DateTimeOffset? now=null)

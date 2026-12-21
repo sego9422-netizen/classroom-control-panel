@@ -41,6 +41,9 @@ public class SmokeTests : IDisposable
         var cmd=g["commands"]![0]!.AsObject();Assert.Equal("dispatched",(string?)cmd["status"]);Assert.Contains(sent,x=>x.Item1=="a1"&&Util.Str(x.Item2,"event")=="command");
         foreach(var st in new[]{"acknowledged","running","succeeded"})Call(core,"a1","command.status",("workstation_id",pc["id"]!.ToString()),("access_token",pc["access_token"]!.ToString()),("command_id",cmd["id"]!.ToString()),("status",st),("result",new{ok=true}));
         Assert.Equal("succeeded",(string?)_m.GetCommand(cmd["id"]!.ToString())["status"]);Assert.Single(_m.ListAudit(action:"command.send"));
+        var entered=_m.ListAudit(action:"staff.login");Assert.NotEmpty(entered);Assert.Contains("127.0.0.1",Util.Serialize(entered[0]["details"]));
+        Call(core,"adm","staff.logout",("access_token",at));var exited=_m.ListAudit(action:"staff.logout");Assert.NotEmpty(exited);Assert.Contains("\"username\":\"admin\"",Util.Serialize(exited[0]["details"]));Assert.Contains("\"role\":\"admin\"",Util.Serialize(exited[0]["details"]));
+        var pcLogins=_m.ListAudit(action:"workstation.login");Assert.NotEmpty(pcLogins);Assert.Contains("127.0.0.1",Util.Serialize(pcLogins[0]["details"]));
     }
 
     [Fact] public void Internet_Tls_Certificate_Ready()

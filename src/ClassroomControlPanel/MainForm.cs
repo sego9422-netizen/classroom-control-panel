@@ -24,6 +24,8 @@ public sealed class MainForm : Form
     private CoreClient? _monitor;
     private bool _presenceBusy, _presenceSeeded;
     private Dictionary<string, (string Availability, string Name, string Display, string Ip, string Room)> _knownPresence = new();
+    private long _lastAuditId = -1;
+    private bool _auditSeeded;
     private bool _timerBusy;
     private bool _closing;
     private readonly List<JsonObject> _workstations = new();
@@ -314,13 +316,13 @@ public sealed class MainForm : Form
         _grant = r["access_token"]!.ToString(); var user = r["user"]!.AsObject(); _lblLogin.Text = $"✓ {user["display_name"]} · {user["role"]}"; _lblLogin.ForeColor = Color.ForestGreen; _btnLogin.Enabled = false; _btnLogout.Enabled = true;
         AppendLog($"Вход выполнен: {user["username"]} ({user["role"]})."); await RefreshAllAsync();
         _monitor = new CoreClient(host, _server.Port, _cfg.AllowPlaintextLocalhost ? null : _cfg.TlsCert);
-        _presenceSeeded = false; SeedPresence();
+        _presenceSeeded = false; _auditSeeded = false; _lastAuditId = -1; SeedPresence(); await SeedAuditAsync();
         AppendLog("Динамические уведомления о подключениях включены.");
     }
     private async Task LogoutAsync()
     {
         if (_monitor != null) { try { await _monitor.DisposeAsync(); } catch { } _monitor = null; }
-        _presenceSeeded = false; _knownPresence.Clear();
+        _presenceSeeded = false; _knownPresence.Clear(); _auditSeeded = false; _lastAuditId = -1;
         if (_staff != null && _grant != null) { try { await _staff.Request("staff.logout", ("access_token", _grant)); } catch { } await _staff.DisposeAsync(); }
         _staff = null; _grant = null; _lblLogin.Text = "Вход не выполнен"; _lblLogin.ForeColor = Color.DimGray; _btnLogin.Enabled = true; _btnLogout.Enabled = false; _gridPcs.Rows.Clear(); _gridCommands.Rows.Clear(); _gridAudit.Rows.Clear(); _workstations.Clear(); PopulateTargets(); Text = "Панель управления компьютерными аудиториями";
     }
@@ -393,6 +395,7 @@ public sealed class MainForm : Form
             bool changed = current.Count != _knownPresence.Count || current.Any(kv => !_knownPresence.TryGetValue(kv.Key, out var prev) || prev != kv.Value);
             _knownPresence = current;
             if (changed) ApplyPcData(rooms, pcs);
+            await PollAuditAsync();
         }
         catch (ClientError) { }
         catch (IOException) { }
@@ -423,6 +426,59 @@ public sealed class MainForm : Form
             AppendLog($"ОТКЛЮЧЕНИЕ [{time}] {who}; IP {ip}; аудитория: {room}.");
         }
         _tray.ShowBalloonTip(6000, title, text, connected ? ToolTipIcon.Info : ToolTipIcon.Warning);
+    }
+    private async Task SeedAuditAsync()
+    {
+        if (_monitor == null || _grant == null) return;
+        try
+        {
+            var rows = (await _monitor.Request("audit.list", ("access_token", _grant), ("limit", 1)))!.AsArray();
+            _lastAuditId = rows.Count > 0 && rows[0]!["id"] is JsonValue v && v.TryGetValue<long>(out var id) ? id : 0;
+        }
+        catch { _lastAuditId = 0; }
+        _auditSeeded = true;
+    }
+    private async Task PollAuditAsync()
+    {
+        if (_monitor == null || _grant == null || !_auditSeeded) return;
+        var rows = (await _monitor.Request("audit.list", ("access_token", _grant), ("limit", 300)))!.AsArray();
+        var fresh = new List<(long Id, JsonObject Row)>();
+        foreach (var n in rows.OfType<JsonObject>())
+            if (n["id"] is JsonValue v && v.TryGetValue<long>(out var id) && id > _lastAuditId) fresh.Add((id, n));
+        if (fresh.Count == 0) return;
+        foreach (var item in fresh.OrderBy(x => x.Id))
+        {
+            var action = item.Row["action"]?.ToString() ?? "";
+            if (action is "staff.login" or "staff.login.failed" or "staff.logout" or "staff.disconnected") NotifyAccountEvent(item.Row, action);
+        }
+        _lastAuditId = fresh.Max(x => x.Id);
+    }
+    private void NotifyAccountEvent(JsonObject row, string action)
+    {
+        var d = row["details"] as JsonObject;
+        var login = d?["username"]?.ToString() ?? row["initiator_id"]?.ToString() ?? "неизвестно";
+        var display = d?["display_name"]?.ToString() ?? login;
+        var role = d?["role"]?.ToString() ?? row["initiator_role"]?.ToString() ?? "";
+        var roleRu = role switch { "admin" => "Администратор", "teacher" => "Преподаватель", "agent" => "Агент ПК", _ => role };
+        var ip = d?["ip"]?.ToString() ?? row["ip"]?.ToString() ?? "IP неизвестен";
+        var who = display == login ? login : $"{display} ({login})";
+        var time = DateTime.Now.ToString("HH:mm:ss");
+        string title, head, line, log; ToolTipIcon icon;
+        switch (action)
+        {
+            case "staff.login":
+                title = "ВХОД ПОЛЬЗОВАТЕЛЯ"; head = $"🟢 Вошёл: {display} ({roleRu})"; line = "ВОШЁЛ"; log = $"ВХОД ПОЛЬЗОВАТЕЛЯ [{time}] {who}; роль: {roleRu}; IP: {ip}."; icon = ToolTipIcon.Info; break;
+            case "staff.login.failed":
+                title = "НЕУДАЧНЫЙ ВХОД"; head = $"🔴 Неудачный вход: {login}"; line = "ОШИБКА ВХОДА"; log = $"НЕУДАЧНЫЙ ВХОД [{time}] логин: {login}; IP: {ip}; {row["error"]}."; icon = ToolTipIcon.Warning; who = login; break;
+            case "staff.disconnected":
+                title = "СВЯЗЬ ПОТЕРЯНА"; head = $"🟠 Связь потеряна: {display} ({roleRu})"; line = "ОТКЛЮЧЁН АВАРИЙНО"; log = $"СВЯЗЬ ПОТЕРЯНА [{time}] {who}; роль: {roleRu}; IP: {ip}."; icon = ToolTipIcon.Warning; break;
+            default:
+                title = "ВЫХОД ПОЛЬЗОВАТЕЛЯ"; head = $"⚪ Вышел: {display} ({roleRu})"; line = "ВЫШЕЛ"; log = $"ВЫХОД ПОЛЬЗОВАТЕЛЯ [{time}] {who}; роль: {roleRu}; IP: {ip}."; icon = ToolTipIcon.Info; break;
+        }
+        var text = $"{who}\nРоль: {roleRu}\nIP: {ip}\nСобытие: {line}\nВремя: {time}";
+        Text = $"{head} · {ip} — Панель управления";
+        AppendLog(log);
+        _tray.ShowBalloonTip(7000, title, text, icon);
     }
     private void PopulateTargets()
     {
