@@ -174,7 +174,12 @@ public sealed class Core
     }
     private object Register(JsonObject m,string ip)
     {
-        var pc=Manager.RegisterWorkstation(Util.Str(m,"name")??"",Util.Str(m,"display_name")??"",Util.Str(m,"classroom_id"),Util.Str(m,"registration_key"),Util.Str(m,"client_version"),Util.Str(m,"os_info"),ip);Manager.AppendAudit("workstation.register","Registration","success",(string)pc["id"]!,"agent","workstation",(string)pc["id"]!);Event("workstation.registration",new{workstation_id=pc["id"],status=pc["registration_status"]},(string)pc["id"]!,pc["classroom_id"] as string);return pc;
+        var pc=Manager.RegisterWorkstation(Util.Str(m,"name")??"",Util.Str(m,"display_name")??"",Util.Str(m,"classroom_id"),Util.Str(m,"registration_key"),Util.Str(m,"client_version"),Util.Str(m,"os_info"),ip);
+        if((string?)pc["registration_status"]=="pending"&&Config.AutoApproveWorkstations)
+        {
+            var newToken=pc["access_token"];Manager.SetWorkstationStatus((string)pc["id"]!,"active");pc=Manager.GetWorkstation((string)pc["id"]!);pc["access_token"]=newToken;
+        }
+        Manager.AppendAudit("workstation.register","Registration","success",(string)pc["id"]!,"agent","workstation",(string)pc["id"]!,new{method=pc["registration_method"],status=pc["registration_status"],classroom_id=pc["classroom_id"]});Event("workstation.registration",new{workstation_id=pc["id"],status=pc["registration_status"]},(string)pc["id"]!,pc["classroom_id"] as string);return pc;
     }
     private object WsLogin(JsonObject m,string cid,string ip)
     {

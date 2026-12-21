@@ -68,12 +68,13 @@ public sealed class AgentForm : Form
             ("Отображаемое имя:", _display, 0, 174, 330),
             ("Ключ регистрации:", _key, 0, 210, 420) };
         foreach (var (text, c, _, y, width) in labels) { panel.Controls.Add(L(text, x1, y + 3)); c.Location = new Point(x2, y); c.Width = width; panel.Controls.Add(c); }
-        _key.PlaceholderText = "rk_… — получите ключ в панели администратора";
+        _key.PlaceholderText = "необязательно: на VPS новые ПК подключаются сразу по IP и порту";
         _key.UseSystemPasswordChar = false;
         panel.Controls.Add(L("Статус:", x1, 255)); _state.Location = new Point(x2, 253); panel.Controls.Add(_state);
         _connect.Location = new Point(x2, 287); _connect.Size = new Size(240, 38); _connect.BackColor = Color.FromArgb(30, 135, 90); _connect.ForeColor = Color.White; _connect.FlatStyle = FlatStyle.Flat; _connect.FlatAppearance.BorderSize = 0; _connect.Font = new Font("Segoe UI", 10, FontStyle.Bold); _connect.Click += async (_, _) => await SafeAsync(ConnectAsync); panel.Controls.Add(_connect);
         var envKey = Environment.GetEnvironmentVariable("CLASSROOM_AGENT_KEY");
-        if (!string.IsNullOrWhiteSpace(envKey)) { _key.Text = envKey; _auto = Environment.GetEnvironmentVariable("CLASSROOM_AGENT_AUTOCONNECT") != "0"; }
+        _auto = Environment.GetEnvironmentVariable("CLASSROOM_AGENT_AUTOCONNECT") == "1";
+        if (!string.IsNullOrWhiteSpace(envKey)) _key.Text = envKey;
         var envName = Environment.GetEnvironmentVariable("CLASSROOM_AGENT_NAME");
         if (!string.IsNullOrWhiteSpace(envName)) { _name.Text = envName; _display.Text = "Учебный ПК " + envName; }
         AppendLog("Запуск агента. Сервер: " + _host.Text + ":" + _port.Value);
@@ -105,8 +106,8 @@ public sealed class AgentForm : Form
             }
             if (session == null)
             {
-                var regKey = _key.Text.Trim(); if (regKey.Length == 0) throw new InvalidOperationException("Введите ключ регистрации, полученный в панели администратора.");
-                var pc = (await client.Request("register.workstation", ("name", _name.Text.Trim()), ("display_name", _display.Text.Trim()), ("registration_key", regKey), ("client_version", "agent-ui-1.0"), ("modules", new { Screen = "1.0" })))!.AsObject();
+                var regKey = _key.Text.Trim();
+                var pc = (await client.Request("register.workstation", ("name", _name.Text.Trim()), ("display_name", _display.Text.Trim()), ("registration_key", regKey.Length == 0 ? null : regKey), ("client_version", "agent-ui-1.0"), ("modules", new { Screen = "1.0" })))!.AsObject();
                 _id = pc["id"]!.ToString(); _access = pc["access_token"]!.ToString(); _who = pc["name"]!.ToString(); SaveSession();
                 if ((string?)pc["registration_status"] != "active") throw new InvalidOperationException("ПК зарегистрирован, но ожидает подтверждения администратора.");
                 session = (await client.Request("workstation.login", ("workstation_id", _id), ("access_token", _access), ("client_version", "agent-ui-1.0"), ("modules", new { Screen = "1.0" })))!.AsObject();

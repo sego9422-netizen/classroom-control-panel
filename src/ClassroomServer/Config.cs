@@ -11,6 +11,7 @@ public sealed class ServerConfig
     [JsonPropertyName("tls_cert")] public string? TlsCert { get; set; }
     [JsonPropertyName("tls_key")] public string? TlsKey { get; set; }
     [JsonPropertyName("allow_plaintext_localhost")] public bool AllowPlaintextLocalhost { get; set; }
+    [JsonPropertyName("auto_approve_workstations")] public bool AutoApproveWorkstations { get; set; }
     [JsonPropertyName("heartbeat_interval")] public int HeartbeatInterval { get; set; } = 10;
     [JsonPropertyName("heartbeat_timeout")] public int HeartbeatTimeout { get; set; } = 30;
     [JsonPropertyName("default_command_ttl")] public int DefaultCommandTtl { get; set; } = 300;
