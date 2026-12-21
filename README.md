@@ -4,6 +4,15 @@
 
 ## Быстрый запуск
 
+### Развёрнутый сервер
+
+Серверная часть опубликована как служба `classroom-core.service` на VPS:
+
+- адрес: `48.102.49.100:7443`, только TLS;
+- публичный сертификат для клиентов: [dist/server.crt](dist/server.crt);
+- данные, пользователи и резервные копии существуют на VPS; при обновлении сохраняются;
+- управление службой на Ubuntu: `systemctl status classroom-core`, `journalctl -u classroom-core`.
+
 ### Готовый exe
 
 Запустите [dist/ClassroomControlPanel.exe](dist/ClassroomControlPanel.exe). Папку `dist` нужно сохранять целиком: рядом лежат необходимые DLL. Требуется .NET 9 Desktop Runtime x64.
