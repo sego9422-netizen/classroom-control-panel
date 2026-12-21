@@ -19,6 +19,11 @@ public sealed class MainForm : Form
     private string? _grant;
     private readonly List<DemoAgent> _agents = new();
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 700 };
+    private readonly System.Windows.Forms.Timer _presenceTimer = new() { Interval = 1200 };
+    private readonly NotifyIcon _tray = new() { Icon = SystemIcons.Information, Text = "Панель управления аудиториями", Visible = true };
+    private CoreClient? _monitor;
+    private bool _presenceBusy, _presenceSeeded;
+    private Dictionary<string, (string Availability, string Name, string Display, string Ip, string Room)> _knownPresence = new();
     private bool _timerBusy;
     private bool _closing;
     private readonly List<JsonObject> _workstations = new();
@@ -70,6 +75,8 @@ public sealed class MainForm : Form
         BuildUi();
         _timer.Tick += async (_, _) => await DemoTickAsync();
         _timer.Start();
+        _presenceTimer.Tick += async (_, _) => await PresenceTickAsync();
+        _presenceTimer.Start();
     }
 
     private static DataGridView MakeGrid() => new()
@@ -175,7 +182,7 @@ public sealed class MainForm : Form
         AddBtn("⟳ Обновить", 125, RefreshPcsAsync, Color.FromArgb(95, 115, 135));
         var hint = new Label { Text = "Тестовый ПК — встроенный демо-агент: он автоматически подтверждает полученные команды. Для реального ПК используйте ключ регистрации.", AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(4, 12, 0, 0) };
         bar.Controls.Add(hint);
-        _gridPcs.Columns.Clear(); Col(_gridPcs, "Id", "ID", 250); Col(_gridPcs, "Name", "Имя ПК", 125); Col(_gridPcs, "Display", "Название", 170); Col(_gridPcs, "Classroom", "Аудитория", 190); Col(_gridPcs, "Reg", "Регистрация", 100); Col(_gridPcs, "Avail", "Доступность", 110); Col(_gridPcs, "Version", "Клиент", 85); Col(_gridPcs, "Last", "Последняя связь", 170);
+        _gridPcs.Columns.Clear(); Col(_gridPcs, "Id", "ID", 200); Col(_gridPcs, "Name", "Имя ПК", 110); Col(_gridPcs, "Display", "Название", 150); Col(_gridPcs, "Ip", "IP-адрес", 120); Col(_gridPcs, "Classroom", "Аудитория", 150); Col(_gridPcs, "Reg", "Регистрация", 95); Col(_gridPcs, "Avail", "Доступность", 95); Col(_gridPcs, "Version", "Клиент", 75); Col(_gridPcs, "Last", "Последняя связь", 160);
         _tabPcs.Controls.Add(_gridPcs); _tabPcs.Controls.Add(bar);
     }
 
@@ -306,11 +313,16 @@ public sealed class MainForm : Form
         var r = (await _staff.Request("staff.login", ("username", _txtAdminUser.Text.Trim()), ("password", _txtAdminPass.Text)))!.AsObject();
         _grant = r["access_token"]!.ToString(); var user = r["user"]!.AsObject(); _lblLogin.Text = $"✓ {user["display_name"]} · {user["role"]}"; _lblLogin.ForeColor = Color.ForestGreen; _btnLogin.Enabled = false; _btnLogout.Enabled = true;
         AppendLog($"Вход выполнен: {user["username"]} ({user["role"]})."); await RefreshAllAsync();
+        _monitor = new CoreClient(host, _server.Port, _cfg.AllowPlaintextLocalhost ? null : _cfg.TlsCert);
+        _presenceSeeded = false; SeedPresence();
+        AppendLog("Динамические уведомления о подключениях включены.");
     }
     private async Task LogoutAsync()
     {
+        if (_monitor != null) { try { await _monitor.DisposeAsync(); } catch { } _monitor = null; }
+        _presenceSeeded = false; _knownPresence.Clear();
         if (_staff != null && _grant != null) { try { await _staff.Request("staff.logout", ("access_token", _grant)); } catch { } await _staff.DisposeAsync(); }
-        _staff = null; _grant = null; _lblLogin.Text = "Вход не выполнен"; _lblLogin.ForeColor = Color.DimGray; _btnLogin.Enabled = true; _btnLogout.Enabled = false; _gridPcs.Rows.Clear(); _gridCommands.Rows.Clear(); _gridAudit.Rows.Clear(); _workstations.Clear(); PopulateTargets();
+        _staff = null; _grant = null; _lblLogin.Text = "Вход не выполнен"; _lblLogin.ForeColor = Color.DimGray; _btnLogin.Enabled = true; _btnLogout.Enabled = false; _gridPcs.Rows.Clear(); _gridCommands.Rows.Clear(); _gridAudit.Rows.Clear(); _workstations.Clear(); PopulateTargets(); Text = "Панель управления компьютерными аудиториями";
     }
     private void RefreshPcsButtonStates() { }
     private async Task RefreshAllAsync() { await RefreshPcsAsync(); await RefreshCommandsAsync(); await RefreshAuditAsync(); }
@@ -321,16 +333,96 @@ public sealed class MainForm : Form
         if (!IsLoggedIn) return;
         var rooms = (await _staff!.Request("classroom.list", ("access_token", _grant)))!.AsArray();
         var pcs = (await _staff.Request("workstation.list", ("access_token", _grant)))!.AsArray();
+        ApplyPcData(rooms, pcs);
+    }
+    private void ApplyPcData(JsonArray rooms, JsonArray pcs)
+    {
         _rooms.Clear(); foreach (var n in rooms) if (n is JsonObject o) _rooms.Add(o);
         _workstations.Clear(); foreach (var n in pcs) if (n is JsonObject o) _workstations.Add(o);
         _gridPcs.Rows.Clear();
         foreach (var w in _workstations)
         {
             var room = rooms.FirstOrDefault(x => (string?)x!["id"] == (string?)w["classroom_id"])?["name"]?.ToString() ?? "—";
-            int idx = _gridPcs.Rows.Add(w["id"]?.ToString(), w["name"]?.ToString(), w["display_name"]?.ToString(), room, w["registration_status"]?.ToString(), w["availability"]?.ToString(), w["client_version"]?.ToString(), w["last_seen_at"]?.ToString());
+            int idx = _gridPcs.Rows.Add(w["id"]?.ToString(), w["name"]?.ToString(), w["display_name"]?.ToString(), w["ip_address"]?.ToString() ?? "—", room, w["registration_status"]?.ToString(), w["availability"]?.ToString(), w["client_version"]?.ToString(), w["last_seen_at"]?.ToString());
             _gridPcs.Rows[idx].Tag = w["id"]?.ToString();
         }
         PopulateTargets();
+    }
+    private Dictionary<string, (string Availability, string Name, string Display, string Ip, string Room)> SnapshotPresence(JsonArray rooms, JsonArray pcs)
+    {
+        var dict = new Dictionary<string, (string Availability, string Name, string Display, string Ip, string Room)>();
+        foreach (var n in pcs.OfType<JsonObject>())
+        {
+            var id = n["id"]?.ToString() ?? ""; if (id.Length == 0) continue;
+            var roomId = n["classroom_id"]?.ToString();
+            var room = rooms.OfType<JsonObject>().FirstOrDefault(r => r["id"]?.ToString() == roomId)?["name"]?.ToString() ?? "без аудитории";
+            dict[id] = (n["availability"]?.ToString() ?? "offline", n["name"]?.ToString() ?? id, n["display_name"]?.ToString() ?? "", n["ip_address"]?.ToString() ?? "IP неизвестен", room);
+        }
+        return dict;
+    }
+    private void SeedPresence()
+    {
+        var rooms = new JsonArray(); foreach (var r in _rooms) rooms.Add(r.DeepClone());
+        var pcs = new JsonArray(); foreach (var w in _workstations) pcs.Add(w.DeepClone());
+        _knownPresence = SnapshotPresence(rooms, pcs); _presenceSeeded = true;
+    }
+    private async Task PresenceTickAsync()
+    {
+        if (_presenceBusy || _closing || !IsLoggedIn || _monitor == null || _staff == null || _grant == null || !_presenceSeeded) return;
+        _presenceBusy = true;
+        try
+        {
+            var rooms = (await _monitor.Request("classroom.list", ("access_token", _grant)))!.AsArray();
+            var pcs = (await _monitor.Request("workstation.list", ("access_token", _grant)))!.AsArray();
+            if (!IsLoggedIn || _closing) return;
+            var current = SnapshotPresence(rooms, pcs);
+            foreach (var kv in current)
+            {
+                var now = kv.Value;
+                _knownPresence.TryGetValue(kv.Key, out var old); var existed = _knownPresence.ContainsKey(kv.Key);
+                if (now.Availability == "online" && (!existed || old.Availability != "online"))
+                {
+                    var resumed = existed && old.Availability == "unresponsive";
+                    NotifyPresence(true, now.Name, now.Display, now.Ip, now.Room, resumed);
+                }
+                else if (existed && old.Availability == "online" && now.Availability == "offline")
+                    NotifyPresence(false, now.Name, now.Display, now.Ip, now.Room, false);
+                else if (existed && old.Availability == "online" && now.Availability == "unresponsive")
+                    NotifyPresence(false, now.Name, now.Display, now.Ip, now.Room, true);
+            }
+            bool changed = current.Count != _knownPresence.Count || current.Any(kv => !_knownPresence.TryGetValue(kv.Key, out var prev) || prev != kv.Value);
+            _knownPresence = current;
+            if (changed) ApplyPcData(rooms, pcs);
+        }
+        catch (ClientError) { }
+        catch (IOException) { }
+        finally { _presenceBusy = false; }
+    }
+    private void NotifyPresence(bool connected, string name, string display, string ip, string room, bool resumedOrLost)
+    {
+        var who = string.IsNullOrWhiteSpace(display) || display == name ? name : $"{display} ({name})";
+        var time = DateTime.Now.ToString("HH:mm:ss");
+        string title; string text;
+        if (connected)
+        {
+            title = resumedOrLost ? "ПК снова на связи" : "ПК подключился";
+            text = $"{who}\nIP: {ip}\nАудитория: {room}\nВремя: {time}";
+            Text = $"🟢 Подключился: {who} · {ip} — Панель управления";
+            AppendLog($"ПОДКЛЮЧЕНИЕ [{time}] {who}; IP {ip}; аудитория: {room}.");
+        }
+        else if (resumedOrLost)
+        {
+            title = "ПК перестал отвечать"; text = $"{who}\nIP: {ip}\nАудитория: {room}\nВремя: {time}";
+            Text = $"🟠 Нет ответа: {who} · {ip} — Панель управления";
+            AppendLog($"НЕТ ОТВЕТА [{time}] {who}; IP {ip}; аудитория: {room}.");
+        }
+        else
+        {
+            title = "ПК отключился"; text = $"{who}\nIP: {ip}\nАудитория: {room}\nВремя: {time}";
+            Text = $"⚪ Отключился: {who} · {ip} — Панель управления";
+            AppendLog($"ОТКЛЮЧЕНИЕ [{time}] {who}; IP {ip}; аудитория: {room}.");
+        }
+        _tray.ShowBalloonTip(6000, title, text, connected ? ToolTipIcon.Info : ToolTipIcon.Warning);
     }
     private void PopulateTargets()
     {
@@ -457,8 +549,8 @@ public sealed class MainForm : Form
 
     private void Shutdown()
     {
-        if (_closing) return; _closing = true; _timer.Stop();
-        try { foreach (var a in _agents) a.Client.DisposeAsync().AsTask().GetAwaiter().GetResult(); if (_staff != null) _staff.DisposeAsync().AsTask().GetAwaiter().GetResult(); _server?.DisposeAsync().AsTask().GetAwaiter().GetResult(); _manager?.Dispose(); } catch { }
+        if (_closing) return; _closing = true; _timer.Stop(); _presenceTimer.Stop();
+        try { _tray.Visible = false; _tray.Dispose(); foreach (var a in _agents) a.Client.DisposeAsync().AsTask().GetAwaiter().GetResult(); if (_monitor != null) _monitor.DisposeAsync().AsTask().GetAwaiter().GetResult(); if (_staff != null) _staff.DisposeAsync().AsTask().GetAwaiter().GetResult(); _server?.DisposeAsync().AsTask().GetAwaiter().GetResult(); _manager?.Dispose(); } catch { }
     }
 }
 

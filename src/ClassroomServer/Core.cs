@@ -169,7 +169,7 @@ public sealed class Core
     }
     private object WsLogin(JsonObject m,string cid,string ip)
     {
-        var id=Util.Str(m,"workstation_id")??"";var pc=Manager.AuthenticateWorkstation(id,Util.Str(m,"access_token")??"");if(Connections.TryGetValue(id,out var old)&&old.ConnId!=cid){Push(old.ConnId,"session.replaced",new{reason="duplicate_session"});}Connections[id]=new AgentConn{ConnId=cid,PcId=id,LastSeen=DateTimeOffset.UtcNow};Manager.UpdatePresence(id,"online",Util.Str(m,"client_version"),m["modules"]?.ToJsonString(),Util.Str(m,"ip_address")??ip,true);var policies=Manager.EffectivePolicies(id);var delivered=DeliverPending(id);Event("workstation.connected",new{workstation_id=id},id,pc["classroom_id"] as string);return new{workstation=Manager.GetWorkstation(id),policies,commands=delivered,heartbeat_interval=Config.HeartbeatInterval,heartbeat_timeout=Config.HeartbeatTimeout};
+        var id=Util.Str(m,"workstation_id")??"";var pc=Manager.AuthenticateWorkstation(id,Util.Str(m,"access_token")??"");if(Connections.TryGetValue(id,out var old)&&old.ConnId!=cid){Push(old.ConnId,"session.replaced",new{reason="duplicate_session"});}Connections[id]=new AgentConn{ConnId=cid,PcId=id,LastSeen=DateTimeOffset.UtcNow};Manager.UpdatePresence(id,"online",Util.Str(m,"client_version"),m["modules"]?.ToJsonString(),ip,true);var policies=Manager.EffectivePolicies(id);var delivered=DeliverPending(id);Event("workstation.connected",new{workstation_id=id},id,pc["classroom_id"] as string);return new{workstation=Manager.GetWorkstation(id),policies,commands=delivered,heartbeat_interval=Config.HeartbeatInterval,heartbeat_timeout=Config.HeartbeatTimeout};
     }
     private object Heartbeat(JsonObject m,string cid)
     {
