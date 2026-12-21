@@ -1,6 +1,7 @@
 <Solution Description="Classroom Core + Manager на C# (.NET 9)">
   <Folder Name="/src/">
     <Project Path="src/ClassroomControlPanel/ClassroomControlPanel.csproj" DefaultStartup="true" />
+    <Project Path="src/ClassroomAgent/ClassroomAgent.csproj" />
     <Project Path="src/ClassroomServer/ClassroomServer.csproj" />
   </Folder>
   <Folder Name="/tests/">

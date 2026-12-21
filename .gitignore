@@ -20,3 +20,4 @@ scripts/
 docs/
 
 # Keep published application in dist/ tracked for easy download.
+agent-session.json
