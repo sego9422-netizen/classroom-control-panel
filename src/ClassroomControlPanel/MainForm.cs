@@ -26,6 +26,7 @@ public sealed class MainForm : Form
     private Dictionary<string, (string Availability, string Name, string Display, string Ip, string Room)> _knownPresence = new();
     private long _lastAuditId = -1;
     private bool _auditSeeded;
+    private bool _remoteMode;
     private bool _timerBusy;
     private bool _closing;
     private readonly List<JsonObject> _workstations = new();
@@ -41,13 +42,18 @@ public sealed class MainForm : Form
     private readonly Button _btnStop = new() { Text = "■ Остановить сервер", Enabled = false };
     private readonly Button _btnInternet = new() { Text = "🌐 Доступ из интернета" };
     private readonly Label _lblServer = new() { Text = "● Сервер остановлен", AutoSize = true, ForeColor = Color.Firebrick, Font = new Font("Segoe UI", 10, FontStyle.Bold) };
-    private readonly TextBox _txtAdminUser = new() { Text = "operator" };
+    private readonly TextBox _txtAdminUser = new() { Text = "operator2" };
     private readonly TextBox _txtAdminPass = new() { UseSystemPasswordChar = true };
     private readonly TextBox _txtAdminName = new() { Text = "Администратор" };
     private readonly Button _btnCreateAdmin = new() { Text = "Создать администратора" };
     private readonly Button _btnLogin = new() { Text = "Войти" };
     private readonly Button _btnLogout = new() { Text = "Выйти", Enabled = false };
     private readonly Label _lblLogin = new() { Text = "Вход не выполнен", AutoSize = true, ForeColor = Color.DimGray };
+    private readonly TextBox _txtRemoteHost = new() { Text = "48.102.49.100" };
+    private readonly NumericUpDown _numRemotePort = new() { Minimum = 1, Maximum = 65535, Value = 7443 };
+    private readonly TextBox _txtRemoteCert = new() { Text = FindDefaultServerCert() };
+    private readonly Button _btnRemoteConnect = new() { Text = "🔗 Подключиться к VPS" };
+    private readonly Label _lblRemote = new() { Text = "Не подключено", AutoSize = true, ForeColor = Color.DimGray };
     private readonly RichTextBox _txtLog = new() { Dock = DockStyle.Fill, ReadOnly = true, BackColor = Color.FromArgb(245, 247, 250), BorderStyle = BorderStyle.None, Font = new Font("Consolas", 9.5f) };
 
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
@@ -95,6 +101,19 @@ public sealed class MainForm : Form
     private static void Col(DataGridView g, string name, string title, int width) => g.Columns.Add(new DataGridViewTextBoxColumn { Name = name, HeaderText = title, Width = width, SortMode = DataGridViewColumnSortMode.NotSortable });
     private static Label L(string text, int x, int y, int w = 120) => new() { Text = text, Location = new Point(x, y), Size = new Size(w, 25), TextAlign = ContentAlignment.MiddleLeft };
     private static void Box(TextBox t, int x, int y, int w) { t.Location = new Point(x, y); t.Size = new Size(w, 27); }
+    private static string FindDefaultServerCert()
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            var dir = new DirectoryInfo(start);
+            for (int i = 0; i < 10 && dir != null; i++, dir = dir.Parent)
+            {
+                var candidate = Path.Combine(dir.FullName, "dist", "server.crt");
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        return Path.Combine(AppContext.BaseDirectory, "server.crt");
+    }
 
     private static Button Btn(string text, int x, int y, int w, int h = 34, Color? color = null)
     {
@@ -149,7 +168,7 @@ public sealed class MainForm : Form
         browseDb.Click += (_, _) => { using var d = new SaveFileDialog { Filter = "SQLite (*.sqlite3)|*.sqlite3|Все файлы (*.*)|*.*", FileName = Path.GetFileName(_txtDb.Text), OverwritePrompt = false }; if (d.ShowDialog() == DialogResult.OK) _txtDb.Text = d.FileName; };
         _tabServer.Controls.Add(serverGroup);
 
-        var adminGroup = Group("Администратор", 0, 200, 1120, 128);
+        var adminGroup = Group("Администратор", 0, 196, 1120, 120);
         _btnLogin.BackColor = Color.FromArgb(30, 135, 90); _btnLogout.BackColor = Color.FromArgb(95, 115, 135);
         Add(adminGroup,
             L("Логин:", 20, 31, 62), Place(_txtAdminUser, 85, 28, 155), L("Пароль:", 265, 31, 68), Place(_txtAdminPass, 335, 28, 180),
@@ -164,7 +183,20 @@ public sealed class MainForm : Form
         _btnLogout.Click += async (_, _) => await SafeAsync(LogoutAsync);
         _tabServer.Controls.Add(adminGroup);
 
-        var logGroup = Group("Журнал приложения", 0, 342, 1120, 350);
+        var remoteGroup = Group("Удалённый сервер VPS — управление и уведомления", 0, 320, 1120, 120);
+        var browseCert = Btn("Обзор…", 980, 27, 110, 29, Color.FromArgb(95, 115, 135));
+        Add(remoteGroup,
+            L("Адрес:", 15, 31, 68), Place(_txtRemoteHost, 85, 28, 180), L("Порт:", 273, 31, 55), Place(_numRemotePort, 332, 29, 90),
+            L("Сертификат:", 438, 31, 118), Place(_txtRemoteCert, 558, 28, 412), browseCert,
+            _btnRemoteConnect, _lblRemote);
+        _btnRemoteConnect.Location = new Point(20, 74); _btnRemoteConnect.Size = new Size(240, 34);
+        _btnRemoteConnect.BackColor = Color.FromArgb(31, 95, 160); _btnRemoteConnect.ForeColor = Color.White; _btnRemoteConnect.FlatStyle = FlatStyle.Flat; _btnRemoteConnect.FlatAppearance.BorderSize = 0;
+        _lblRemote.Location = new Point(280, 79); _lblRemote.Font = Font;
+        browseCert.Click += (_, _) => { using var d = new OpenFileDialog { Filter = "Сертификат (*.crt;*.pem)|*.crt;*.pem|Все файлы (*.*)|*.*", FileName = Path.GetFileName(_txtRemoteCert.Text) }; if (d.ShowDialog() == DialogResult.OK) _txtRemoteCert.Text = d.FileName; };
+        _btnRemoteConnect.Click += async (_, _) => await SafeAsync(ConnectRemoteAsync);
+        _tabServer.Controls.Add(remoteGroup);
+
+        var logGroup = Group("Журнал приложения", 0, 446, 1120, 240);
         logGroup.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         var logWrap = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10, 23, 10, 10) }; logWrap.Controls.Add(_txtLog); logGroup.Controls.Add(logWrap);
         _tabServer.Controls.Add(logGroup);
@@ -241,6 +273,7 @@ public sealed class MainForm : Form
         _lblServer.ForeColor = running ? Color.LightGreen : Color.FromArgb(255, 170, 170); _btnStart.Enabled = !running; _btnStop.Enabled = running;
         _btnInternet.Enabled = !running; _txtDb.Enabled = _chkPlain.Enabled = _numPort.Enabled = !running;
         _txtHost.Enabled = !running && !_chkPlain.Checked; _txtCert.Enabled = _txtKey.Enabled = !running && !_chkPlain.Checked;
+        _btnRemoteConnect.Enabled = !running && !IsLoggedIn; _txtRemoteHost.Enabled = _numRemotePort.Enabled = _txtRemoteCert.Enabled = !running && !IsLoggedIn;
     }
     private async Task SafeAsync(Func<Task> action)
     {
@@ -251,6 +284,7 @@ public sealed class MainForm : Form
 
     private async Task StartServerAsync()
     {
+        if (_remoteMode) throw new InvalidOperationException("Сначала выйдите из удалённого VPS.");
         if (_server != null) return;
         _cfg = ReadConfig(); _cfg.Validate(); _manager = new Manager(_cfg.DbPath); _server = new CoreServer(_manager, _cfg); _server.Start();
         SetServerState(true); AppendLog($"Сервер запущен: {_cfg.Host}:{_server.Port} ({(_cfg.AllowPlaintextLocalhost ? "локально, без TLS" : "сеть, TLS")}), БД: {_cfg.DbPath}");
@@ -303,12 +337,19 @@ public sealed class MainForm : Form
     }
     private async Task CreateAdminAsync()
     {
+        if (_remoteMode)
+        {
+            if (!IsLoggedIn) throw new InvalidOperationException("Сначала подключитесь к VPS.");
+            var remoteUser = (await _staff!.Request("user.create", ("access_token", _grant), ("username", _txtAdminUser.Text.Trim()), ("display_name", _txtAdminName.Text.Trim()), ("password", _txtAdminPass.Text), ("role", "admin")))!.AsObject();
+            AppendLog($"На VPS создан администратор «{remoteUser["username"]}»."); return;
+        }
         var cfg = _server != null ? _cfg! : ReadConfig(); cfg.Validate(); _manager ??= new Manager(cfg.DbPath);
         var name = _txtAdminUser.Text.Trim(); if (_manager.GetUserByUsername(name) != null) { MessageBox.Show(this, "Пользователь с таким логином уже есть. Нажмите «Войти» или укажите другой логин.", "Администратор", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
         _manager.CreateUser(name, _txtAdminName.Text.Trim(), _txtAdminPass.Text, "admin"); AppendLog($"Создан администратор «{name}». Теперь нажмите «Войти»."); await Task.CompletedTask;
     }
     private async Task LoginAsync()
     {
+        if (_remoteMode) throw new InvalidOperationException("Вы уже подключены к удалённому VPS.");
         if (_server == null) throw new InvalidOperationException("Сначала нажмите «Запустить сервер».");
         var host = _cfg!.Host is "0.0.0.0" or "::" ? "127.0.0.1" : _cfg.Host;
         _staff = new CoreClient(host, _server.Port, _cfg.AllowPlaintextLocalhost ? null : _cfg.TlsCert);
@@ -319,12 +360,46 @@ public sealed class MainForm : Form
         _presenceSeeded = false; _auditSeeded = false; _lastAuditId = -1; SeedPresence(); await SeedAuditAsync();
         AppendLog("Динамические уведомления о подключениях включены.");
     }
+    private async Task ConnectRemoteAsync()
+    {
+        if (IsLoggedIn) throw new InvalidOperationException("Сначала выйдите из текущего сеанса.");
+        if (_server != null) throw new InvalidOperationException("Сначала остановите локальный сервер, затем подключайтесь к VPS.");
+        var rhost = _txtRemoteHost.Text.Trim(); var rport = (int)_numRemotePort.Value; var cert = _txtRemoteCert.Text.Trim();
+        if (rhost.Length == 0) throw new InvalidOperationException("Укажите адрес VPS.");
+        if (!File.Exists(cert)) throw new InvalidOperationException("Не найден сертификат сервера: " + cert);
+        _btnRemoteConnect.Enabled = false;
+        try
+        {
+            _staff = new CoreClient(rhost, rport, cert);
+            var r = (await _staff.Request("staff.login", ("username", _txtAdminUser.Text.Trim()), ("password", _txtAdminPass.Text)))!.AsObject();
+            _grant = r["access_token"]!.ToString(); var user = r["user"]!.AsObject();
+            _monitor = new CoreClient(rhost, rport, cert);
+            _remoteMode = true;
+            _lblLogin.Text = $"✓ VPS: {user["display_name"]} · {user["role"]}"; _lblLogin.ForeColor = Color.ForestGreen; _btnLogin.Enabled = false; _btnCreateAdmin.Enabled = true; _btnLogout.Enabled = true;
+            _lblRemote.Text = $"✓ Подключено к VPS {rhost}:{rport}"; _lblRemote.ForeColor = Color.ForestGreen;
+            _lblServer.Text = $"● VPS {rhost}:{rport} · TLS"; _lblServer.ForeColor = Color.LightGreen;
+            _btnStart.Enabled = _btnStop.Enabled = _btnInternet.Enabled = false; _txtRemoteHost.Enabled = _numRemotePort.Enabled = _txtRemoteCert.Enabled = false;
+            AppendLog($"ПОДКЛЮЧЕНИЕ К VPS {rhost}:{rport} выполнено: {user["username"]} ({user["role"]}).");
+            await RefreshAllAsync();
+            _presenceSeeded = false; _auditSeeded = false; _lastAuditId = -1; SeedPresence(); await SeedAuditAsync();
+            AppendLog("Уведомления VPS включены: входы, выходы и подключения пользователей.");
+        }
+        catch
+        {
+            if (_monitor != null) { try { await _monitor.DisposeAsync(); } catch { } _monitor = null; }
+            if (_staff != null) { try { await _staff.DisposeAsync(); } catch { } _staff = null; }
+            _grant = null; _btnRemoteConnect.Enabled = true; _lblRemote.Text = "Не подключено"; _lblRemote.ForeColor = Color.DimGray;
+            throw;
+        }
+    }
     private async Task LogoutAsync()
     {
         if (_monitor != null) { try { await _monitor.DisposeAsync(); } catch { } _monitor = null; }
+        foreach (var a in _agents.ToList()) { try { await a.Client.DisposeAsync(); } catch { } }
+        _agents.Clear();
         _presenceSeeded = false; _knownPresence.Clear(); _auditSeeded = false; _lastAuditId = -1;
         if (_staff != null && _grant != null) { try { await _staff.Request("staff.logout", ("access_token", _grant)); } catch { } await _staff.DisposeAsync(); }
-        _staff = null; _grant = null; _lblLogin.Text = "Вход не выполнен"; _lblLogin.ForeColor = Color.DimGray; _btnLogin.Enabled = true; _btnLogout.Enabled = false; _gridPcs.Rows.Clear(); _gridCommands.Rows.Clear(); _gridAudit.Rows.Clear(); _workstations.Clear(); PopulateTargets(); Text = "Панель управления компьютерными аудиториями";
+        _staff = null; _grant = null; _remoteMode = false; _lblLogin.Text = "Вход не выполнен"; _lblLogin.ForeColor = Color.DimGray; _btnLogin.Enabled = true; _btnLogout.Enabled = false; _lblRemote.Text = "Не подключено"; _lblRemote.ForeColor = Color.DimGray; _btnCreateAdmin.Enabled = true; _gridPcs.Rows.Clear(); _gridCommands.Rows.Clear(); _gridAudit.Rows.Clear(); _workstations.Clear(); _rooms.Clear(); PopulateTargets(); SetServerState(_server != null); Text = "Панель управления компьютерными аудиториями";
     }
     private void RefreshPcsButtonStates() { }
     private async Task RefreshAllAsync() { await RefreshPcsAsync(); await RefreshCommandsAsync(); await RefreshAuditAsync(); }
@@ -514,7 +589,9 @@ public sealed class MainForm : Form
         var rooms = (await _staff!.Request("classroom.list", ("access_token", _grant)))!.AsArray();
         JsonNode roomNode; if (rooms.Count == 0) roomNode = (await _staff.Request("classroom.create", ("access_token", _grant), ("name", "Учебная аудитория"), ("number", "101")))!; else roomNode = rooms[0]!;
         var roomId = roomNode["id"]!.ToString(); var rk = (await _staff.Request("registration_key.create", ("access_token", _grant), ("classroom_id", roomId), ("ttl_seconds", 120)))!.AsObject();
-        var host = _cfg!.Host is "0.0.0.0" or "::" ? "127.0.0.1" : _cfg.Host; var agent = new CoreClient(host, _server!.Port, _cfg.AllowPlaintextLocalhost ? null : _cfg.TlsCert);
+        CoreClient agent;
+        if (_remoteMode) agent = new CoreClient(_txtRemoteHost.Text.Trim(), (int)_numRemotePort.Value, _txtRemoteCert.Text.Trim());
+        else { var host = _cfg!.Host is "0.0.0.0" or "::" ? "127.0.0.1" : _cfg.Host; agent = new CoreClient(host, _server!.Port, _cfg.AllowPlaintextLocalhost ? null : _cfg.TlsCert); }
         var number = _agents.Count + 1; var pc = (await agent.Request("register.workstation", ("name", $"DEMO-{number:00}"), ("display_name", $"Учебный ПК {number:00}"), ("registration_key", rk["key"]!.ToString()), ("client_version", "demo-1.0"), ("modules", new { Screen = "1.0" })))!.AsObject();
         await agent.Request("workstation.login", ("workstation_id", pc["id"]!.ToString()), ("access_token", pc["access_token"]!.ToString()), ("client_version", "demo-1.0"), ("modules", new { Screen = "1.0" }));
         _agents.Add(new DemoAgent(agent, pc["id"]!.ToString(), pc["access_token"]!.ToString(), pc["name"]!.ToString(), new HashSet<string>())); AppendLog($"Подключён демо-агент {pc["name"]} в аудитории {roomNode["name"]}."); await RefreshPcsAsync();
