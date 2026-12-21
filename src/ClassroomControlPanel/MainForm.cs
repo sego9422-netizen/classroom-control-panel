@@ -27,6 +27,7 @@ public sealed class MainForm : Form
     private long _lastAuditId = -1;
     private bool _auditSeeded;
     private bool _remoteMode;
+    private bool _autoConnectRemote;
     private bool _timerBusy;
     private bool _closing;
     private readonly List<JsonObject> _workstations = new();
@@ -85,6 +86,23 @@ public sealed class MainForm : Form
         _timer.Start();
         _presenceTimer.Tick += async (_, _) => await PresenceTickAsync();
         _presenceTimer.Start();
+    }
+
+    public void PrefillRemote(string username, string password, bool autoConnect)
+    {
+        _txtAdminUser.Text = username;
+        _txtAdminPass.Text = password;
+        _autoConnectRemote = autoConnect;
+    }
+
+    protected override async void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (_autoConnectRemote)
+        {
+            _autoConnectRemote = false;
+            await SafeAsync(ConnectRemoteAsync);
+        }
     }
 
     private static DataGridView MakeGrid() => new()
